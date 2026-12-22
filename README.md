@@ -1,8 +1,7 @@
 # fast-float-compare
 
-A header-only, branchless alternative to epsilon-based floating point
-equality comparison for C++, based on the ordered-integer property of the
-IEEE 754 bit layout.
+A header-only alternative to epsilon-based floating point equality comparison
+for C++, based on the ordered-integer property of the IEEE 754 bit layout.
 
 ## The idea
 
@@ -30,8 +29,8 @@ This is not a coincidence: it is the key property this library relies on.
 
 **For two numbers of the same sign**, `bits1` and `bits2` (computed this
 way) increase or decrease together with the magnitude of the underlying
-floats, one-for-one. So taking `|bits1 - bits2|` gives exactly the number
-of representable `double` values that lie between `a` and `b` — their
+floats, one-for-one. So taking `|bits1 - bits2|` gives the number
+of representable steps between `a` and `b` — their
 **ULP distance** ("ULP" = unit in the last place). Two numbers that are
 *adjacent representable values* (ULP distance of exactly 1) therefore have
 `bits1` and `bits2` differing by exactly **1**, as in the `1.0` example
@@ -41,8 +40,9 @@ Two numbers of **opposite sign are unequal, always** — including `+0.0` vs
 `-0.0`. This sign check is not an optional safety net; it is part of the
 algorithm. Skipping it breaks `areEqual(x, -x)` for **every nonzero `x`**:
 `bits1` and `bits2` for `x` and `-x` differ only in the sign bit, so their
-difference is exactly `±2^63`, which overflows the signed 64-bit integer
-type and wraps around to a value that incorrectly passes `<= 1`.
+difference is exactly `±2^63`, which cannot be subtracted and converted
+to a nonnegative distance using signed 64-bit arithmetic. Signed overflow
+in C++ has undefined behavior; it is not guaranteed to wrap.
 
 Putting this together:
 
@@ -63,22 +63,11 @@ bool areEqual(double a, double b) noexcept
 }
 ```
 
-This gives a comparison that is:
-
-- **Physically motivated**: IEEE 754 guarantees each elementary operation
-  (`+`, `-`, `*`, `/`, `sqrt`) is correctly rounded to within 0.5 ULP. Two
-  results differing by ≤ 1 ULP represent the same mathematical value up to
-  rounding — there is no arbitrary threshold to tune.
-- **Scale-invariant by construction**: unlike `fabs(a-b) < eps`, there is no
-  separate epsilon to choose for different magnitudes — the integer
-  representation already encodes the exponent.
-
-The threshold of **1 ULP is fixed and not configurable**. A larger
-threshold (2, 4, ...) would just be an arbitrary epsilon in different
-units, with the same problem this library is meant to avoid: with a
-threshold of 4 ULP, two numbers that are genuinely 4 ULP apart — the
-maximum the threshold allows — would be reported as equal, even though
-that is the most two numbers can differ while still passing.
+The threshold of **1 ULP is fixed and not configurable**: it accepts identical
+or adjacent representations with the same sign. The spacing between
+representable numbers varies with magnitude, unlike a fixed absolute epsilon.
+Being within 1 ULP does not prove that the mathematical results are equal
+or bound the error accumulated in earlier computations.
 
 ## Usage
 
@@ -99,6 +88,10 @@ fastcmp::areEqual(+0.0, -0.0); // false (different signs, no exception for zero)
 NaN at runtime — callers are expected to ensure inputs are valid numbers
 before calling, consistent with this library's focus on the comparison
 itself rather than input validation.
+
+The current bit-pattern rule treats the largest finite value and infinity
+with the same sign as adjacent. If your application requires finite inputs,
+check both values with `std::isfinite` before calling.
 
 ## Correctness
 
@@ -162,20 +155,16 @@ functions can vary 2-3x between runs purely from competing processes).
 | `areEqual` (this library)    | ~3.3        |
 | `areEqualRelative` (classic) | ~3.3        |
 
-In practice the two cost about the same — `areEqual` is marginally faster
-(within ~1%) in repeated runs. The case for `areEqual` over
-`areEqualRelative` rests primarily on its fixed, physically-motivated
-threshold (1 ULP, with a documented reason that threshold and no other is
-correct) rather than on raw speed: with `areEqualRelative`, the caller
-must choose an epsilon, and that choice is itself a source of bugs (too
-tight and rounding noise causes false negatives; too loose and the
-comparison silently accepts larger errors than intended).
+The two methods cost about the same in these runs; this is not a general
+speed guarantee. The source checks the signs before computing the distance,
+so branchless code generation is not guaranteed. Choose between the methods
+according to the comparison rule your application needs.
 
 Run the benchmark yourself (x86/x64 only, uses `__rdtsc`):
 
 ```bash
-g++ -O2 -std=c++17 -march=native -o benchmark benchmark/benchmark.cpp
-./benchmark
+g++ -O2 -std=c++17 -march=native -o benchmark_compare benchmark/benchmark.cpp
+./benchmark_compare
 ```
 
 ## Scope: what "equal" means here
