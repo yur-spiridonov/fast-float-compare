@@ -15,21 +15,23 @@ namespace fastcmp {
 
 namespace detail {
 
-// ulp_equal_same_sign: the core ULP-distance check, valid ONLY when bits1
-// and bits2 have the same sign bit (both >= 0 or both < 0 as signed
-// integers). Used internally by areEqual after the sign check. Not
-// exposed directly, because calling it on opposite-sign inputs is unsafe
-// (see areEqual's documentation for why).
-template <typename Int>
-inline bool ulp_equal_same_sign(Int bits1, Int bits2) noexcept
+// ulp_equal_same_sign: the core check, valid ONLY when bits1 and bits2
+// have the same sign bit (both >= 0 or both < 0 as signed integers).
+// Used internally by areEqual after the sign check. Not exposed directly,
+// because calling it on opposite-sign inputs is unsafe (see areEqual's
+// documentation for why). For same-sign inputs bits1 - bits2 cannot
+// overflow, so its absolute value is the difference of the codes of the
+// two numbers.
+template <typename Int, typename UInt>
+inline bool ulp_equal_same_sign(Int bits1, Int bits2, UInt max_ulps) noexcept
 {
     Int diff = bits1 - bits2;
     if (diff < 0) diff = -diff;
-    return diff <= 1;
+    return static_cast<UInt>(diff) <= max_ulps;
 }
 
-template <typename Float, typename Int>
-inline bool ulp_equal(Float a, Float b) noexcept
+template <typename Float, typename Int, typename UInt>
+inline bool ulp_equal(Float a, Float b, UInt max_ulps) noexcept
 {
     Int bits1, bits2;
     std::memcpy(&bits1, &a, sizeof(Float));
@@ -52,7 +54,7 @@ inline bool ulp_equal(Float a, Float b) noexcept
         return false;
     }
 
-    return ulp_equal_same_sign<Int>(bits1, bits2);
+    return ulp_equal_same_sign<Int, UInt>(bits1, bits2, max_ulps);
 }
 
 } // namespace detail
@@ -60,16 +62,16 @@ inline bool ulp_equal(Float a, Float b) noexcept
 // ---------------------------------------------------------------------
 // areEqual
 //
-// Compares two floating point numbers by reinterpreting their IEEE 754
-// bit patterns as integers and checking whether they are bit-identical or
-// adjacent representable values (ULP distance <= 1).
+// Compares two floating point numbers by their codes: the IEEE 754 bit
+// patterns read as signed integers. The numbers are equal if the
+// difference of their codes does not exceed max_ulps (1 by default).
+// For numbers of the same scale this difference is measured in ULP_K,
+// one unit in the last place of the integer coefficient K.
 //
 // THE ALGORITHM, IN TWO STEPS:
-//   1. Different signs -> unequal. ALWAYS, including +0.0 vs -0.0. No bit
-//      arithmetic needed otherwise: a positive number and a negative
-//      number are simply never equal.
-//   2. Same sign -> |bits1 - bits2| <= 1, i.e. bit-identical or adjacent
-//      representable values.
+//   1. Different signs -> unequal. ALWAYS, including +0.0 vs -0.0. A
+//      positive number and a negative number are simply never equal.
+//   2. Same sign -> |bits1 - bits2| <= max_ulps.
 //
 // Step 1 is NOT an optional safety check -- it is part of the correct
 // algorithm: for ANY nonzero x, areEqual(x, -x) would otherwise
@@ -77,37 +79,32 @@ inline bool ulp_equal(Float a, Float b) noexcept
 // +-2^(bitwidth-1), which overflows the signed integer type and wraps
 // around to a value that passes "<= 1".
 //
-// The 1-ULP threshold in step 2 is fixed and not configurable. It is the
-// only physically-motivated choice: IEEE 754 guarantees each elementary
-// operation (+, -, *, /, sqrt) is correctly rounded to within 0.5 ULP, so
-// two results differing by at most 1 ULP represent the same mathematical
-// value up to rounding. Any larger threshold (2, 4, ...) is an arbitrary
-// epsilon in different units, with exactly the same problem this library
-// is meant to avoid: it can declare numbers equal that are, in fact, the
-// most they could possibly differ given that threshold.
+// WHY 1 ULP_K: two binary numbers are compared, nothing else is known
+// about them. Adjacent values are the closest two distinct numbers the
+// format can represent. The threshold means: if the difference of the
+// codes does not exceed it, the numbers are equal, otherwise they are
+// different. 1 ULP_K is the only threshold that follows from the format
+// itself: within it the rounding intervals of the two numbers coincide
+// or touch.
 //
-// SCOPE: this compares double/float BIT PATTERNS -- i.e. values after
-// decimal-to-binary rounding has already happened. It cannot recover
-// distinctions between decimal inputs that already collapsed to the same
-// bit pattern during that rounding (most likely in the subnormal range,
-// where representable doubles are extremely sparse relative to their own
-// magnitude). If your application needs to compare DECIMAL values
-// (not their double/float approximations) exactly, use an arbitrary-
-// precision decimal type (e.g. a BigDecimal-style library), not this
-// function or any other float/double comparison -- the distinction is
-// lost before any such function ever runs.
+// max_ulps: any other threshold comes from outside considerations (for
+// example, a preliminary (or assumed) error estimate of the computation
+// that produced the numbers) and is a parameter of the call, not part of
+// the algorithm. The function knows nothing about the history of the
+// numbers. The programmer decides which difference of codes to accept.
+// 0 means the compared numbers are exactly equal.
 //
 // PRECONDITION: neither `a` nor `b` is NaN.
 // ---------------------------------------------------------------------
 
-inline bool areEqual(double a, double b) noexcept
+inline bool areEqual(double a, double b, uint64_t max_ulps = 1) noexcept
 {
-    return detail::ulp_equal<double, int64_t>(a, b);
+    return detail::ulp_equal<double, int64_t, uint64_t>(a, b, max_ulps);
 }
 
-inline bool areEqual(float a, float b) noexcept
+inline bool areEqual(float a, float b, uint32_t max_ulps = 1) noexcept
 {
-    return detail::ulp_equal<float, int32_t>(a, b);
+    return detail::ulp_equal<float, int32_t, uint32_t>(a, b, max_ulps);
 }
 
 } // namespace fastcmp

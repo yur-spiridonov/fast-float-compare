@@ -3,6 +3,7 @@
 
 #include "../include/fast_compare.hpp"
 #include <iostream>
+#include <cmath>
 #include <iomanip>
 #include <limits>
 #include <cassert>
@@ -53,9 +54,30 @@ int main()
     check(!areEqual(pos_zero, neg_zero), "areEqual(+0.0, -0.0) -> false (different signs)");
     check(!areEqual(neg_zero, pos_zero), "areEqual(-0.0, +0.0) -> false");
 
+    // --- threshold max_ulps (default 1) ---
+    check(!areEqual(1.1 - 1.0, 0.1), "areEqual(1.1-1.0, 0.1) -> false (6 steps apart)");
+    check(!areEqual(1.1 - 1.0, 0.1, 5), "areEqual(1.1-1.0, 0.1, 5) -> false");
+    check(areEqual(1.1 - 1.0, 0.1, 6), "areEqual(1.1-1.0, 0.1, 6) -> true");
+    check(!areEqual(100.1 - 100.0, 0.1, 409), "areEqual(100.1-100.0, 0.1, 409) -> false");
+    check(areEqual(100.1 - 100.0, 0.1, 410), "areEqual(100.1-100.0, 0.1, 410) -> true");
+    check(!areEqual(1.0, -1.0, UINT64_MAX), "areEqual(1.0, -1.0, max) -> false (different signs)");
+    check(!areEqual(+0.0, -0.0, UINT64_MAX), "areEqual(+0.0, -0.0, max) -> false (different signs)");
+    check(areEqual(fa + fb, fref, 1u), "areEqual(0.1f+0.2f, 0.3f, 1) -> true");
+    check(areEqual(1.0, 1.0, 0), "areEqual(1.0, 1.0, 0) -> true (bit-identical)");
+    check(!areEqual(0.1 + 0.2, 0.3, 0), "areEqual(0.1+0.2, 0.3, 0) -> false (0 = exact equality)");
+    // Across the binade boundary at 1.0: neighbours on the grid are equal,
+    // numbers two grid points apart are not.
+    {
+        double prev1 = std::nextafter(1.0, 0.0), next1 = std::nextafter(1.0, 2.0);
+        check(areEqual(prev1, 1.0), "areEqual(prev(1.0), 1.0) -> true (adjacent)");
+        check(areEqual(1.0, next1), "areEqual(1.0, next(1.0)) -> true (adjacent)");
+        check(!areEqual(prev1, next1), "areEqual(prev(1.0), next(1.0)) -> false (2 steps)");
+        check(areEqual(prev1, next1, 2), "areEqual(prev(1.0), next(1.0), 2) -> true");
+    }
+
     // --- SCOPE NOTE: decimal inputs that collapse to the same double ---
     // x1 and x2 are different decimal literals (they differ starting at
-    // the 9th significant digit), but in the subnormal range the gap
+    // the 14th significant digit), but in the subnormal range the gap
     // between adjacent doubles (denorm_min ~ 4.94e-324) is large relative
     // to the values themselves, so both round to the SAME double at
     // compile time. areEqual correctly reports them as equal AS DOUBLES --

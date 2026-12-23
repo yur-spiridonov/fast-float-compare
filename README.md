@@ -1,18 +1,10 @@
 # fast-float-compare
 
-A header-only, branchless alternative to epsilon-based floating point
-equality comparison for C++, based on the ordered-integer property of the
-IEEE 754 bit layout.
+A header-only C++ library: a branchless alternative to epsilon-based floating-point equality comparison, based on the ordered-integer property of the IEEE 754 bit layout.
 
 ## The idea
 
-In IEEE 754, a `double` or `float` is laid out in memory as
-`[sign | exponent | mantissa]` — for `double`, 1 sign bit, 11 exponent
-bits, and 52 mantissa bits, all packed into the same 64 bits that also
-form a 64-bit integer. This means the *same* 64 bits in memory can be read
-either as a `double` or as an `int64_t`; reading them as the other type
-without changing them is sometimes called **type punning** (or bit
-reinterpretation). In C++ this is done safely with `std::memcpy`:
+In IEEE 754, a `double` or `float` is laid out in memory as `[sign | exponent | mantissa]`: for `double`, 1 sign bit, 11 exponent bits and 52 mantissa bits, packed into the same 64 bits that form a 64-bit integer, which we will call the code of the number. This means the *same* 64 bits in memory can be read either as a `double` or as an `int64_t`. Reading the same bits as another type without changing them is sometimes called **type punning** (bit reinterpretation). In C++ this is done safely with `std::memcpy`:
 
 ```cpp
 double a = 1.0;
@@ -21,28 +13,11 @@ std::memcpy(&bits1, &a, sizeof(double));  // bits1 now holds the same 64 bits as
                                             // just read as a signed integer
 ```
 
-`bits1` is simply the name this document uses for "the bits of `a`,
-reinterpreted as `int64_t`" — likewise `bits2` for a second value `b`.
-For `a = 1.0`, `bits1` works out to `4607182418800017408`; for
-`a = 1.0000000000000002` (the very next representable `double` above
-`1.0`), the same process gives `4607182418800017409` — exactly one more.
-This is not a coincidence: it is the key property this library relies on.
+`bits1` is simply the name this document uses for “the bits of `a`, read as `int64_t`”. Likewise, `bits2` is the bits of a second value `b`. For example, for `a = 1.0` we get `bits1 = 4607182418800017408`. If `b = 1.0000000000000002` (the next representable `double` after `1.0`), then `bits2 = 4607182418800017409`, exactly one more. This is not a coincidence: it is the key property the library is built on.
 
-**For two numbers of the same sign**, `bits1` and `bits2` (computed this
-way) increase or decrease together with the magnitude of the underlying
-floats, one-for-one. So taking `|bits1 - bits2|` gives exactly the number
-of representable `double` values that lie between `a` and `b` — their
-**ULP distance** ("ULP" = unit in the last place). Two numbers that are
-*adjacent representable values* (ULP distance of exactly 1) therefore have
-`bits1` and `bits2` differing by exactly **1**, as in the `1.0` example
-above.
+**For two numbers of the same sign**, `bits1` and `bits2` increase and decrease together with the magnitude of the numbers, one-for-one. So `|bits1 - bits2|` is the difference of the codes of `a` and `b`. For example, if two other representable values lie between them, the difference of the codes is 3. A **grid step** is the distance between adjacent representable values. For adjacent values of the same scale, K differs by **1 ULP<sub>K</sub>**: one unit in the last place of the integer coefficient K, and in the code of the number, one unit of its lowest bit. The index K distinguishes this notion from the classical ulp(x), which is determined by the magnitude of the number (see the next section). Within one scale, a difference of N ULP<sub>K</sub> corresponds to a distance of N·β^q. For two *adjacent representable values*, as in the `1.0` example, `bits1` and `bits2` differ by exactly **1**.
 
-Two numbers of **opposite sign are unequal, always** — including `+0.0` vs
-`-0.0`. This sign check is not an optional safety net; it is part of the
-algorithm. Skipping it breaks `areEqual(x, -x)` for **every nonzero `x`**:
-`bits1` and `bits2` for `x` and `-x` differ only in the sign bit, so their
-difference is exactly `±2^63`, which overflows the signed 64-bit integer
-type and wraps around to a value that incorrectly passes `<= 1`.
+Two numbers of **opposite sign are never equal**, including `+0.0` and `-0.0`: a positive number is always greater than a negative one. So the algorithm compares the signs first, and compares the codes only for numbers of the same sign. The absolute value of the difference of their codes equals the difference of the codes of their magnitudes.
 
 Putting this together:
 
@@ -63,26 +38,54 @@ bool areEqual(double a, double b) noexcept
 }
 ```
 
-This gives a comparison that is:
+## The classical ulp(x) and ULP<sub>K</sub>
 
-- **Physically motivated**: IEEE 754 guarantees each elementary operation
-  (`+`, `-`, `*`, `/`, `sqrt`) is correctly rounded to within 0.5 ULP. Two
-  results differing by ≤ 1 ULP represent the same mathematical value up to
-  rounding — there is no arbitrary threshold to tune.
-- **Scale-invariant by construction**: unlike `fabs(a-b) < eps`, there is no
-  separate epsilon to choose for different magnitudes — the integer
-  representation already encodes the exponent.
+|  | Classical ulp(x) | ULP<sub>K</sub> |
+| --- | --- | --- |
+| What it is | weight of the last place 2^(E−p+1), where E is the exponent of the leading 1 of the normalized number, i.e. it is set by the magnitude of the number | unit of the last place of the coefficient K in the notation \|x\| = K · 2ᵉ; its weight 2ᵉ is set by the notation, not by the magnitude of the number |
+| Defined for | any real x, including non-representable ones (e.g. the exact decimal 0.1) | only for a number stored in the register |
+| Used for | measuring the error of a binary number relative to the true value: \|fl(x) − x\| in ulps | comparing two binary numbers by the difference of their codes |
+| Needs the true value | yes | no |
 
-The threshold of **1 ULP is fixed and not configurable**. A larger
-threshold (2, 4, ...) would just be an arbitrary epsilon in different
-units, with the same problem this library is meant to avoid: with a
-threshold of 4 ULP, two numbers that are genuinely 4 ULP apart — the
-maximum the threshold allows — would be reported as equal, even though
-that is the most two numbers can differ while still passing.
+Other libraries also compare numbers by the difference of their codes. For example, `EXPECT_DOUBLE_EQ` in GoogleTest treats numbers as equal if their codes differ by at most 4. But the threshold 4 there is derived not from the format but from an estimate of computation error. One operation errs by at most 0.5 ulp relative to the true result, and 4 ulp is taken with a margin for several operations (the comment on the constant `kMaxUlps` in the GoogleTest source code). The 1 ULP<sub>K</sub> threshold in `areEqual` follows from the format itself: when the codes differ by at most 1, the rounding intervals of the two numbers coincide or touch.
+
+Why these two views differ (normalization ties the scale to the magnitude of the number) is explained in more detail in [Epselon-and-ulp](https://github.com/yur-spiridonov/Epselon-and-ulp).
+
+## Why 1 ULP<sub>K</sub>
+
+If nothing is known about how two numbers were obtained, the only objective information is the difference of their codes. Adjacent values (difference of codes 1) are the two closest distinct numbers the format can represent. The 1 ULP<sub>K</sub> threshold means: if the difference of the codes does not exceed 1, the numbers are equal, otherwise they are different. This criterion relies only on the format itself, not on assumptions about the history of the numbers.
+
+The function itself knows nothing about the history of the numbers. Any other threshold comes from external considerations, for example from a preliminary (or assumed) estimate of the computation error, and is set by the third parameter `areEqual(a, b, max_ulps)`: it is a parameter of the call, not part of the algorithm. For results of long computations or of subtracting nearly equal numbers, the actual error can be many ULP<sub>K</sub>. For example, in `double` the difference `1.1 - 1.0` differs from `0.1` by 6 ULP<sub>K</sub>, and `100.1 - 100.0` by 410 ULP<sub>K</sub>, although the exact decimal values are equal.
+
+Like relative comparison `fabs(a-b) <= eps * max(|a|,|b|)`, comparison by codes needs no epsilon chosen for the magnitude of the numbers: the integer representation already contains the exponent.
+
+## Where the methods diverge
+
+The table compares four methods: `areEqual`, relative comparison |a−b| ≤ ε·max(|a|,|b|), `math.isclose` and `numpy.isclose` (the last two with their default parameters). The “Difference of codes” column is the difference of the integer codes of the two numbers.
+
+| Pair | Difference of codes | `areEqual` (1 ULP<sub>K</sub>) | Rel. comparison | `math.isclose` | `numpy.isclose` |
+| --- | --- | --- | --- | --- | --- |
+| 1.0 and prev(prev(1.0)) | 2 | not equal | **equal** | **equal** | **equal** |
+| 1024 and prev(prev(1024)) | 2 | not equal | **equal** | **equal** | **equal** |
+| 3·dmin and 2·dmin (adjacent subnormals) | 1 | equal | **not equal** | **not equal** | equal |
+| 0 and dmin | 1 | equal | **not equal** | **not equal** | equal |
+| +0 and −0 | different signs | not equal | **equal** | **equal** | **equal** |
+| 1e-20 and 2e-20 | 2⁵² | not equal | not equal | not equal | **equal** |
+| 1e300 and 1.000001e300 | 6 724 873 095 | not equal | not equal | not equal | **equal** |
+| 1.0 and 1.0 + 1e-10 | 450 360 | not equal | not equal | **equal** | **equal** |
+
+dmin is the smallest positive `double`, ≈ 4.9·10⁻³²⁴.
+
+- **Scale boundary** (rows “1.0 and prev(prev(1.0))” and “1024 and prev(prev(1024))”). Below a power of two the grid step is half as large. The threshold of relative comparison ε·max(|a|,|b|) = ε·2ᴱ equals the step above the boundary, which is two steps below it. So relative comparison answers “equal” for numbers whose difference of codes is 2. `math.isclose` and `numpy.isclose` also answer “equal”, because their thresholds are even larger. `areEqual` answers “not equal”.
+- **Subnormal numbers** (rows “3·dmin and 2·dmin” and “0 and dmin”). The threshold of relative comparison ε·max(|a|,|b|) is smaller than dmin and rounds to 0. Then the condition |a−b| ≤ 0 holds only for identical numbers, and relative comparison answers “not equal” for numbers whose difference of codes is 1. `math.isclose` answers “not equal” for the same reason. `numpy.isclose` answers “equal” thanks to its absolute tolerance atol. `areEqual` answers “equal”.
+- **±0** (row “+0 and −0”). Relative comparison, `math.isclose` and `numpy.isclose` answer “equal”. `areEqual` answers “not equal”, because the signs differ (see “The idea”).
+- **Default thresholds** (rows “1e-20 and 2e-20”, “1e300 and 1.000001e300”, “1.0 and 1.0 + 1e-10”). `numpy.isclose` with atol = 1e-8 answers “equal” for any numbers below 10⁻⁸, for example for 1e-20 and 2e-20, whose difference of codes is 2⁵². `numpy.isclose` with rtol = 1e-5 answers “equal” for 1e300 and 1.000001e300, whose difference of codes is 6 724 873 095. `math.isclose` with rel_tol = 1e-9 answers “equal” for 1.0 and 1.0 + 1e-10, whose difference of codes is 450 360. These are tolerances from external considerations built into the functions.
+
+In these places `areEqual` answers the same way at any scale: grid points next to each other mean the numbers are equal. A larger threshold is set explicitly by the third parameter.
 
 ## Usage
 
-Header-only — just copy `include/fast_compare.hpp` into your project.
+Header-only: just copy `include/fast_compare.hpp` into your project.
 
 ```cpp
 #include "fast_compare.hpp"
@@ -90,29 +93,31 @@ Header-only — just copy `include/fast_compare.hpp` into your project.
 double sum = 0.1 + 0.2;
 double ref = 0.3;
 
-fastcmp::areEqual(sum, ref);   // true (differ by at most 1 ULP — adjacent representable values)
+fastcmp::areEqual(sum, ref);   // true (differ by at most 1 ULP_K: adjacent representable values)
 fastcmp::areEqual(1.0, -1.0);  // false (different signs)
 fastcmp::areEqual(+0.0, -0.0); // false (different signs, no exception for zero)
 ```
 
-**Precondition**: neither argument is NaN. `areEqual` does not check for
-NaN at runtime — callers are expected to ensure inputs are valid numbers
-before calling, consistent with this library's focus on the comparison
-itself rather than input validation.
+```cpp
+fastcmp::areEqual(1.1 - 1.0, 0.1);         // false: 6 ULP_K
+fastcmp::areEqual(1.1 - 1.0, 0.1, 6);      // true: threshold of 6 ULP_K set by the programmer
+fastcmp::areEqual(1.0, -1.0, UINT64_MAX);  // false: different signs at any threshold
+```
+
+The third parameter `max_ulps` (`uint64_t` for `double`, `uint32_t` for `float`, default 1) is the largest admissible difference of the integer codes of the numbers. The numbers are equal if the difference of their codes does not exceed `max_ulps`. For numbers of the same scale it is measured in ULP<sub>K</sub>. `0` means the compared numbers are exactly equal. The threshold applies only to numbers of the same sign: numbers of different signs, including `+0.0` and `-0.0`, are unequal at any threshold.
+
+**Precondition**: neither argument is NaN. `areEqual` does not check for NaN at runtime: the programmer must make sure the inputs are valid numbers. This is consistent with the library’s focus on the comparison itself rather than input validation.
 
 ## Correctness
 
-Verified against `areEqualRelative` (the standard
-`fabs(a-b) <= epsilon * max(|a|,|b|)` approach) across:
+Verified by the tests in [`tests/test_compare.cpp`](https://github.com/yur-spiridonov/fast-float-compare/blob/main/tests/test_compare.cpp) on:
 
-- Numbers of vastly different magnitude (`1e-311` to `1e300`)
-- Positive and negative operands
-- `+0.0` / `-0.0`
-- Subnormal numbers
-- `float` and `double`
-- The classic `0.1 + 0.2 != 0.3` case
-
-See [`tests/test_compare.cpp`](tests/test_compare.cpp).
+- numbers of vastly different magnitude (from `1e-311` to `1e300`).
+- positive and negative operands.
+- `+0.0` / `-0.0`.
+- subnormal numbers.
+- `float` and `double`.
+- the classic `0.1 + 0.2 != 0.3` case.
 
 ## Building the tests
 
@@ -122,108 +127,48 @@ See [`tests/test_compare.cpp`](tests/test_compare.cpp).
 #include "../include/fast_compare.hpp"
 ```
 
-This path is resolved relative to the location of `test_compare.cpp`
-itself, not your terminal's current directory — so the include works as
-long as the repository's folder structure (`include/` and `tests/` as
-siblings) is preserved, regardless of which directory you run `g++` from:
+Build and run the tests:
 
 ```bash
-# From inside the fast-float-compare/ folder (repo root):
+# From the fast-float-compare/ folder (repository root):
 g++ -O2 -std=c++17 -o test_compare tests/test_compare.cpp
 ./test_compare
 ```
 
-**If you've copied just the `.cpp` and `.hpp` files into a single folder**
-(for example, into an existing IDE project, or a fresh folder without the
-`include/`/`tests/` structure), the `../include/` path will not resolve.
-Either:
+**If you copied only the `.cpp` and `.hpp` files into one folder** (for example, into an existing IDE project or a new folder without the `include/`/`tests/` structure), the `../include/` path will not resolve. Then either:
 
-- Recreate the `include/` + `tests/` folder structure, or
-- Edit the first `#include` line in your copy of `test_compare.cpp` to:
-  ```cpp
-  #include "fast_compare.hpp"
-  ```
-  and place `fast_compare.hpp` in the same folder as `test_compare.cpp`.
+- recreate the `include/` + `tests/` folder structure, or
+- change the first `#include` line in your copy of `test_compare.cpp` to `#include "fast_compare.hpp"` and put `fast_compare.hpp` in the same folder as `test_compare.cpp`.
 
-The same applies to `benchmark/benchmark.cpp`, which includes the header
-the same way (`#include "../include/fast_compare.hpp"`).
+The same applies to `benchmark/benchmark_epsilon.cpp`, which includes the header the same way (`#include "../include/fast_compare.hpp"`).
 
 ## Performance
 
-Measured in **CPU cycles per call** via `__rdtsc` with `lfence`
-serialization, taking the median of 50 trials over 100k elements
-(median-of-medians is far more stable than wall-clock timing in a
-shared/virtualized environment, where wall-clock measurements of these
-functions can vary 2-3x between runs purely from competing processes).
-`-O2 -march=native`.
+Measured with `benchmark/benchmark_epsilon.cpp`: the same million pairs of `double` with magnitudes from about 10⁻³⁰ to 10³⁰, both signs (half of the pairs adjacent values, half differing by a factor of 1.5); best of 15 runs. Intel Core i5-11320H, MSVC, Release x64.
 
-| Method                      | Cycles/call |
-|------------------------------|-------------|
-| `areEqual` (this library)    | ~3.3        |
-| `areEqualRelative` (classic) | ~3.3        |
+| Method | ns per comparison | Relative to `areEqual` |
+| --- | --- | --- |
+| `areEqual` (1 ULP<sub>K</sub>, difference of codes) | 1.16 | 1.0 |
+| `areEqual(a, b, 4)` (threshold 4 ULP<sub>K</sub>) | 1.16 | 1.0 |
+| relative comparison | 6.68 | 5.8 |
+| epsilon from the scale of the number, `nextafter` | 10.70 | 9.2 |
+| epsilon from the scale of the number, `ilogb` + `ldexp` | 11.95 | 10.3 |
+| epsilon from the scale of the number, `frexp` + `ldexp` | 13.25 | 11.4 |
 
-In practice the two cost about the same — `areEqual` is marginally faster
-(within ~1%) in repeated runs. The case for `areEqual` over
-`areEqualRelative` rests primarily on its fixed, physically-motivated
-threshold (1 ULP, with a documented reason that threshold and no other is
-correct) rather than on raw speed: with `areEqualRelative`, the caller
-must choose an epsilon, and that choice is itself a source of bugs (too
-tight and rounding noise causes false negatives; too loose and the
-comparison silently accepts larger errors than intended).
+Computing an epsilon for the scale of the numbers is extra work both for the programmer, who must choose it, and for the processor: most of the time goes to the library functions that extract the exponent.
 
-Run the benchmark yourself (x86/x64 only, uses `__rdtsc`):
+`areEqual` has two advantages over relative comparison. The first is speed: according to the table above it is 5.8 times faster (1.16 ns versus 6.68 ns). The second is that its default threshold of 1 ULP<sub>K</sub> follows from the format itself (see “Why 1 ULP<sub>K</sub>”), so it does not have to be chosen. For relative comparison the programmer must choose the threshold, and that choice is itself a source of errors. Too small a threshold gives false “not equal” because of rounding noise. Too large a threshold silently accepts larger errors than intended.
+
+Run the benchmark yourself:
 
 ```bash
-g++ -O2 -std=c++17 -march=native -o benchmark benchmark/benchmark.cpp
-./benchmark
+g++ -O2 -std=c++17 -o benchmark_epsilon benchmark/benchmark_epsilon.cpp
+./benchmark_epsilon
 ```
-
-## Scope: what "equal" means here
-
-`areEqual` answers a precise question: **are these two `double` (or `float`)
-values bit-identical, or adjacent representable values (same sign)?** It
-does *not* — and cannot — answer two different questions that are easy to
-conflate with it.
-
-**It does not tell you whether the original decimal numbers were the
-same.** Every decimal literal in a C++ program is rounded to the nearest
-representable `double` at compile time. For most numbers this rounding is
-invisible, but in the subnormal range, representable `double` values
-become extremely sparse — the gap between adjacent subnormals
-(`denorm_min() ≈ 4.94e-324`) is enormous *relative to* the numbers
-themselves. Two decimal literals that differ by many significant digits
-can land on **the same** `double`:
-
-```cpp
-double x1 = 1.234567890987650e-311;
-double x2 = 1.23456789098787441868238613483e-311;
-
-// x1 and x2 differ starting at the 9th significant digit, but both
-// round to the SAME double at compile time:
-//   bits(x1) == bits(x2)
-//   areEqual(x1, x2) == true
-```
-
-This is a fundamental property of `double` as a storage format, not a bug:
-the decimal-to-binary rounding step can be lossy enough to map
-distinguishable decimal inputs onto an identical bit pattern, and no
-comparison performed *after* that rounding — `areEqual`, `areEqualRelative`,
-or anything else operating on the resulting `double` — can recover
-information already lost at that step.
-
-**If you need to compare decimal values exactly** (not their `double`/
-`float` approximations), the right tool is an arbitrary-precision decimal
-type — e.g. Python's `decimal.Decimal`, Java's `BigDecimal`, or a C++
-equivalent — not `areEqual` or any other binary-floating-point comparison.
-Those types avoid the problem entirely by never converting to a binary
-approximation in the first place; `areEqual` (and `==`, and
-`areEqualRelative`) operate strictly on `double`/`float` values that have
-already been rounded, and answer only "are these two roundings the same,
-up to 1 ULP" — not "were the original decimal inputs the same".
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/yur-spiridonov/fast-float-compare/blob/main/LICENSE).
 
 ## Author
 
